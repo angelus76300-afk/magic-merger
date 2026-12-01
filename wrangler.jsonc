@@ -41,8 +41,8 @@
     // 27 November: 55 for the rest of November, not 48. The game's own month already stood at
     // $49.9, so 48 would refuse every player's new spell until 1 December; 55 leaves about $5 for
     // players over 3 days (about $0.25 a day lately) and keeps the key under its $75 limit.
-    // Back to 48 on 1 December.
-    "BUDGET_USD": "55",
+    // 1 December: back to 48.
+    "BUDGET_USD": "48",
     // 3.4. Each invite's monthly allowance; the admin can top one up.
     "INVITE_CAP_USD": "5",
     // 3.3. Looks at three Spell Lab frames and guesses the vote.
@@ -87,7 +87,8 @@
     // within 68)"): bulk, and the whole $25 may go in one day; back to 3 a day after them.
     // 27 November: "pilot" (no nightly share) until 1 December: November's total stood at $64.88
     // of the key's $75, so the $20 left in the looks budget could have run the key dry.
-    "LOOKS": "pilot",
+    // 1 December: "bulk" again, LOOKS_NIGHT_USD a day within LOOKS_BUDGET_USD, Sonnet.
+    "LOOKS": "bulk",
     // 35 and Opus for every tier from 25 November 2026, for the promotional credits (the owner:
     // "even use stronger models for better results where possible"; the pilot kept 7 of 30 new
     // Sonnet looks). $10 moved here from BUDGET_USD, so the total stays $67.32. Back to Sonnet
