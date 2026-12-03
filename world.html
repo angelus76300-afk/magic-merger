@@ -160,21 +160,124 @@
       #inspect[hidden] {
         display: none;
       }
+      /* Look closer (5.0): one card for anything tapped. Its kind is a colour, the same on the card's
+         edge, its tab and the ring under the thing on the island: the card and what it is about read
+         as one. Light colours, 7:1 or more on the card. */
+      #inspect,
+      #ring {
+        --kind: #f3eedf;
+      }
+      #inspect[data-kind="building"],
+      #ring[data-kind="building"] {
+        --kind: #ffc23d;
+      }
+      #inspect[data-kind="wonder"],
+      #ring[data-kind="wonder"] {
+        --kind: #c7a4ff;
+      }
+      #inspect[data-kind="landmark"],
+      #ring[data-kind="landmark"],
+      #inspect[data-kind="artifact"],
+      #ring[data-kind="artifact"] {
+        --kind: #ff9ecb;
+      }
+      #inspect[data-kind="object"],
+      #ring[data-kind="object"] {
+        --kind: #e2c9a6;
+      }
+      #inspect[data-kind="plant"],
+      #ring[data-kind="plant"] {
+        --kind: #7ed492;
+      }
+      #inspect[data-kind="water"],
+      #ring[data-kind="water"] {
+        --kind: #74c7ff;
+      }
+      #inspect[data-kind="road"],
+      #ring[data-kind="road"] {
+        --kind: #e6b17e;
+      }
+      #inspect[data-kind="stone"],
+      #ring[data-kind="stone"] {
+        --kind: #c9d1e3;
+      }
+      #inspect {
+        display: flex;
+        flex-direction: column;
+        /* Never taller than the island leaves it: the rows scroll, the name and the button stay. */
+        max-height: calc(100% - 150px);
+        border-left: 4px solid var(--kind);
+      }
+      #inspect .tag {
+        align-self: flex-start;
+        margin: -2px 0 2px;
+        color: var(--kind);
+        font:
+          800 10px/16px system-ui,
+          sans-serif;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+      #inspect .body {
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
       #inspect .head {
         display: flex;
-        align-items: baseline;
+        align-items: flex-start;
         gap: 8px;
         margin-bottom: 6px;
+        padding-right: 30px;
+      }
+      #inspect .names {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 8px;
       }
       #inspect .title {
         font-size: 15px;
       }
       #inspect .sub {
-        flex: 1;
         color: #a9b2cf;
         font-size: 12px;
       }
+      /* The ring under what is selected, placed each frame (frame.ts placeRing): flat on the land as
+         the camera sees it, with a dark edge so it reads on snow, sand and grass alike. */
+      #ring {
+        position: absolute;
+        left: 0;
+        top: 0;
+        box-sizing: border-box;
+        border: 3px solid var(--kind);
+        border-radius: 50%;
+        box-shadow:
+          0 0 0 2px rgba(5, 8, 15, 0.75),
+          inset 0 0 0 2px rgba(5, 8, 15, 0.55);
+        pointer-events: none;
+        animation: ring-breathe 1.6s ease-in-out infinite alternate;
+      }
+      #ring[hidden] {
+        display: none;
+      }
+      @keyframes ring-breathe {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0.55;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #ring {
+          animation: none;
+        }
+      }
       #inspect .follow {
+        flex: none;
         margin-top: 8px;
         min-height: 44px;
         width: 100%;
@@ -188,6 +291,7 @@
         cursor: pointer;
       }
       #inspect .pair {
+        flex: none;
         display: flex;
         gap: 8px;
       }
@@ -755,9 +859,12 @@
         color: #f3eedf;
         font-size: 22px;
         line-height: 1;
+        position: absolute;
+        top: 0;
+        right: 0;
         min-width: 44px;
         min-height: 44px;
-        margin: -8px -10px -8px 0;
+        margin: 0;
         padding: 0;
         cursor: pointer;
       }
@@ -859,6 +966,7 @@
     <!-- Runs Claude's spell code. Loaded in a sandboxed iframe with no origin and no network. -->
     <canvas id="world" aria-label="The world: tap to cast the selected spell, drag to turn, pinch to zoom, two fingers to pan"></canvas>
     <canvas id="overlay"></canvas>
+    <div id="ring" hidden></div>
     <div id="inspect" hidden aria-live="polite"></div>
     <div id="first-look" hidden aria-live="polite"></div>
     <div id="pointer" hidden></div>

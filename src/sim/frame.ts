@@ -5,8 +5,7 @@ import { DEFAULT_LAND, readChoice, resolveLand, type LandChoice } from "./land";
 import { WORLD_SIZES } from "./sizes";
 import { C } from "./materials";
 import { kindOf, makeCreature, maxHp, whyStopped, type Creature } from "./creatures";
-import { artifactAt, creatureAt, inspect, inspectArtifact } from "./inspect";
-import type { Artifact } from "./artifacts";
+import { cardOf, stillThere, thingAt, thingKey, type Card, type Thing } from "./select";
 import { HOT_SLOTS, type FromWorld, type HotSlot, type ToWorld } from "./protocol";
 import { solidCovers } from "./paths";
 import { jobOf } from "./goals";
@@ -17,16 +16,16 @@ import { Hud } from "./hud";
 import { AUTO_CHOICE, setLooksChoice, type LooksChoice } from "./voxel/graphics";
 import { SCENARIOS } from "./scenarios";
 import { firstLook, villageView, type Pose } from "./firstlook";
-import { fireOf, focusOf, frontOf, startTrouble, stoneAt, stoneLine, troubleLine, type Stone, type TroubleKind } from "./troubles";
+import { fireOf, focusOf, frontOf, startTrouble, troubleLine, type TroubleKind } from "./troubles";
 import { Director, lifeLine, nameOf, whoIs, type Shot } from "./director";
 import { act, checkHeld, deedsOf, doDeed, possess, possessed, powersOf, release, steerBy, stopNote, thoughtOf, type Deed } from "./possess";
 import { aimAt, aimedEye, castFromEyes, castRange, climbOf, eyesFirst, lookTheta, openLook, withinRange, type Body, type Eye } from "./eyes";
 import { AimHold } from "./aim";
 import { isTier } from "../../shared/tiers";
-import { castOnScreen, watchCast } from "./voxel/castview";
+import { castOnScreen, ringOnScreen, watchCast } from "./voxel/castview";
 import { LAB_SKY, LAB_WEATHER } from "./voxel/sky";
 import { LAND_REDRAW } from "./voxel/terrain";
-import { readDef, setFinders, signatureOf, wonderInfo, type WonderDef } from "./wonders";
+import { readDef, setFinders, signatureOf, type WonderDef } from "./wonders";
 
 // The pool of wonders written as programs (4.4.5 part C), checked: the page
 // relays what the server said, and a definition is code like any spell.
@@ -163,16 +162,10 @@ const hooks = {
       return;
     }
     if (!selected) {
-      // A stone a village raised to the item that saved it (troubles.ts).
-      const stone = stoneAt(engine.world, x, y);
-      if (stone) return showStone(stone);
-      // No spell in hand: a tap on a creature shows what it is doing (3.6).
-      const c = creatureAt(engine.world, x, y);
-      const a = c ? null : artifactAt(engine.world, x, y);
-      const wonder = c || a ? null : engine.world.wonders.find((w) => Math.hypot(w.x - x, w.y - y) <= Math.max(3, w.r * 0.8));
-      if (c) showInspect(c);
-      else if (a) showInspect(null, a);
-      else if (wonder) showWonder(wonderInfo(wonder));
+      // No spell in hand: a tap selects whatever is there (5.0, select.ts): a creature shows what
+      // it is doing (3.6), a building, a tree, water, a road or anything else what it is and does.
+      const thing = thingAt(engine.world, x, y);
+      if (thing) showThing(thing);
       else {
         closeInspect();
         send({ type: "tap-without-spell" });
@@ -202,18 +195,21 @@ function castAt(x: number, y: number): boolean {
   return true;
 }
 
-// The inspect card: built from text nodes only (kind names come from spells),
-// refreshed twice a second while it is open.
+// The card of what is selected (5.0, select.ts): built from text nodes only (kind names come from
+// spells), refreshed twice a second while it is open. A ring on the island marks what it is about.
 const card = document.getElementById("inspect") as HTMLElement;
+const ringEl = document.getElementById("ring") as HTMLElement;
+let selection: Thing | null = null;
 let inspected: Creature | null = null;
-let inspectedArtifact: Artifact | null = null;
 let inspectTimer = 0;
+// What the card showed, for the checks (scripts/select-frames.mjs): its kind, tag, title and rows.
+let shown: Card | null = null;
 
-function showInspect(c: Creature | null, a: Artifact | null = null): void {
+function showThing(t: Thing): void {
   if (inspected) delete inspected.data.inspected;
-  inspected = c;
-  inspectedArtifact = a;
-  if (c) c.data.inspected = true;
+  selection = t;
+  inspected = t.kind === "creature" || t.kind === "villager" ? t.c : null;
+  if (inspected) inspected.data.inspected = true;
   drawInspect();
   card.hidden = false;
   reportInspect();
@@ -221,41 +217,13 @@ function showInspect(c: Creature | null, a: Artifact | null = null): void {
   inspectTimer = window.setInterval(drawInspect, 500);
 }
 
-// A wonder's card (4.4.5 part B): what it is and what it does.
-function showWonder(info: ReturnType<typeof wonderInfo>): void {
-  closeInspect();
-  const close = el("button", "close", "×");
-  close.setAttribute("aria-label", "Close");
-  close.addEventListener("click", closeInspect);
-  const head = el("div", "head");
-  head.append(el("strong", "title", info.name[0].toUpperCase() + info.name.slice(1)), el("span", "sub", info.label), close);
-  const rows = el("dl", "rows");
-  rows.append(el("dt", "", "Rarity"), el("dd", "", info.rarity), el("dt", "", "Does"), el("dd", "", info.does));
-  if (info.by) rows.append(el("dt", "", "Found by"), el("dd", "", info.by));
-  card.replaceChildren(head, rows);
-  card.hidden = false;
-  reportInspect();
-}
-
-function showStone(s: Stone): void {
-  closeInspect();
-  const close = el("button", "close", "×");
-  close.setAttribute("aria-label", "Close");
-  close.addEventListener("click", closeInspect);
-  const head = el("div", "head");
-  head.append(el("strong", "title", `The stone of ${s.village}`), el("span", "sub", ""), close);
-  const rows = el("dl", "rows");
-  rows.append(el("dt", "", "Says"), el("dd", "", stoneLine(s)), el("dt", "", "Raised"), el("dd", "", "by its people"));
-  card.replaceChildren(head, rows);
-  card.hidden = false;
-  reportInspect();
-}
-
 function closeInspect(): void {
   if (inspected) delete inspected.data.inspected;
   inspected = null;
-  inspectedArtifact = null;
+  selection = null;
+  shown = null;
   card.hidden = true;
+  ringEl.hidden = true;
   clearInterval(inspectTimer);
   reportInspect();
 }
@@ -285,22 +253,29 @@ function el(tag: string, cls: string, text = ""): HTMLElement {
   return e;
 }
 
+function itemName(key: string): string | undefined {
+  return hot.find((h) => h.key === key)?.name;
+}
+
 function drawInspect(): void {
-  if (!engine) return closeInspect();
-  const a = inspectedArtifact;
-  if (a ? !engine.world.landmarks.includes(a) : !inspected || !engine.world.creatures.includes(inspected)) return closeInspect();
-  const info = a ? inspectArtifact(engine.world, a) : inspect(engine.world, inspected!, kindOf, maxHp);
-  const close = el("button", "close", "×");
+  if (!engine || !selection || !stillThere(engine.world, selection)) return closeInspect();
+  const t = selection;
+  const info = cardOf(engine.world, t, { kindOf, maxHp, itemName });
+  shown = info;
+  const close = el("button", "close", "\u00d7");
   close.setAttribute("aria-label", "Close");
   close.addEventListener("click", closeInspect);
+  card.dataset.kind = info.kind;
+  const tag = el("span", "tag", info.tag);
   const head = el("div", "head");
   // A villager is known by its name, as in the line that tells its story (director.ts).
-  const named = !a && inspected && inspected.kind === "villager" && !inspected.mind?.title ? nameOf(engine.world, inspected) : "";
-  head.append(
+  const named = inspected && inspected.kind === "villager" && !inspected.mind?.title ? nameOf(engine.world, inspected) : "";
+  const names = el("div", "names");
+  names.append(
     el("strong", "title", named || info.title),
     el("span", "sub", info.dead ? "dead" : named ? `${info.title.toLowerCase()}, ${info.subtitle}` : info.subtitle),
-    close,
   );
+  head.append(names, close);
   const bars = el("div", "bars");
   for (const b of info.bars) {
     const row = el("div", "bar");
@@ -314,7 +289,9 @@ function drawInspect(): void {
   }
   const rows = el("dl", "rows");
   for (const [k, v] of info.rows) rows.append(el("dt", "", k), el("dd", "", v));
-  card.replaceChildren(head, bars, rows);
+  const body = el("div", "body");
+  body.append(bars, rows);
+  card.replaceChildren(tag, head, body);
   if (inspected && !inspected.dead) {
     const follow = el("button", "follow", "Follow");
     (follow as HTMLButtonElement).type = "button";
@@ -337,8 +314,46 @@ function drawInspect(): void {
       pair.append(follow, become);
       card.append(pair);
     }
+  } else if (!info.moves && !info.dead) {
+    // Something that stands still: the camera glides there and frames it; the card and the ring stay.
+    const look = el("button", "follow", "Look closer");
+    (look as HTMLButtonElement).type = "button";
+    look.addEventListener("click", () => lookCloser(info));
+    card.append(look);
   }
   reportInspect();
+}
+
+// The camera glides to a still thing and frames it, turned as the player had it (5.0).
+const LOOK_SECONDS = 1.1;
+const lookStats = { looks: 0 };
+function lookCloser(info: Card): void {
+  if (!engine || riding) return;
+  if (watching) stopWatch(false);
+  const o = engine.view.orbit;
+  o.flyTo(info.x, info.y, Math.max(22, o.distanceFor(info.r + 4)), o.phi, LOOK_SECONDS, o.theta);
+  lookStats.looks++;
+  lastTouch = performance.now();
+}
+
+// The ring under what is selected, every frame while something is (nothing is done when nothing is).
+function placeRing(): void {
+  if (!engine || !selection || !shown || riding) {
+    if (!ringEl.hidden) ringEl.hidden = true;
+    return;
+  }
+  const x = inspected ? inspected.x : shown.x;
+  const y = inspected ? inspected.y : shown.y;
+  const r = ringOnScreen(engine, x, y, shown.r);
+  if (!r) {
+    ringEl.hidden = true;
+    return;
+  }
+  ringEl.hidden = false;
+  ringEl.dataset.kind = shown.kind;
+  ringEl.style.transform = `translate(${Math.round(r.x - r.rx)}px, ${Math.round(r.y - r.ry)}px)`;
+  ringEl.style.width = `${Math.round(r.rx * 2)}px`;
+  ringEl.style.height = `${Math.round(r.ry * 2)}px`;
 }
 
 // The island tells its stories (2026-11-11, director.ts). On the Watch
@@ -434,6 +449,7 @@ let marked: Creature | null = null;
 const pointerEl = document.getElementById("pointer") as HTMLElement;
 function point(): void {
   requestAnimationFrame(point);
+  if (selection) placeRing();
   // The island as a map (map.ts): no village names while the tour's card is up, none under
   // the story line, a creature's card or the Watch button.
   if (engine) {
@@ -1543,6 +1559,87 @@ function placeFor(sort: PlaceSort): { x: number; y: number; yaw: number } | null
     prof,
     size: engine ? { w: engine.world.w, h: engine.world.h } : null,
     faced,
+  };
+};
+
+// For the checks (scripts/select-frames.mjs, 5.0): what the card shows, where the ring is, and the
+// frame times since the last reset. `find`: the screen point of a thing of that kind near the middle
+// of the view (a kind of select.ts, or "kind:name" for a cover's or a creature's name), checked by
+// selecting what a tap there selects, for a real tap on it. `place`: puts an artifact, a landmark
+// (each cast from a tiny program, as an item's would be) or a stone near the middle of the view, for
+// the kinds a new island has none of. Nothing of this is sent anywhere.
+(
+  window as unknown as {
+    __mmSelect?: (o?: { find?: string; place?: "artifact" | "landmark" | "stone"; reset?: boolean; look?: boolean; close?: boolean }) => unknown;
+  }
+).__mmSelect = (o) => {
+  if (!engine) return null;
+  const world = engine.world;
+  const orbit = engine.view.orbit;
+  if (o?.reset) engine.stats.reset();
+  if (o?.close) closeInspect();
+  if (o?.look && shown) lookCloser(shown);
+  if (o?.place) {
+    const cx = Math.round(orbit.tx);
+    const cy = Math.round(orbit.ty);
+    let spot = -1;
+    for (let r = 0; r < 20 && spot < 0; r++)
+      for (let dy = -r; dy <= r && spot < 0; dy++)
+        for (let dx = -r; dx <= r && spot < 0; dx++) {
+          const x = cx + dx;
+          const y = cy + dy;
+          if (!world.inside(x, y)) continue;
+          const i = y * world.w + x;
+          if (world.cover[i] === C.NONE && world.depth[i] === 0 && !thingAt(world, x, y)) spot = i;
+        }
+    if (spot < 0) return null;
+    const x = spot % world.w;
+    const y = Math.floor(spot / world.w);
+    if (o.place === "stone") world.stones.push({ x, y, village: "Morbrook", key: "check", item: "Rain Bell", emoji: "", kind: "wildfire", day: 3 });
+    else {
+      const code =
+        o.place === "artifact"
+          ? `const spell = { *cast(w) { w.artifact(w.x, w.y, { name: "Lantern Post", effects: [{ when: "night", do: "light", radius: 6 }] }); } };`
+          : `const spell = { *cast(w) { w.landmark(w.x, w.y, { name: "Honey Totem", lures: ["bear", "deer"], radius: 8 }); } };`;
+      engine.cast({ key: `check-${o.place}`, name: o.place === "artifact" ? "Lantern Post" : "Honey Totem", tier: "minor", code }, x, y);
+    }
+  }
+  let tap: { x: number; y: number } | null = null;
+  if (o?.find) {
+    const [kind, name] = o.find.split(":");
+    const rect = canvas.getBoundingClientRect();
+    let best = Infinity;
+    const R = Math.min(70, Math.ceil(orbit.visibleRadius() * 1.6));
+    const cx = Math.round(orbit.tx);
+    const cy = Math.round(orbit.ty);
+    for (let y = cy - R; y <= cy + R; y++)
+      for (let x = cx - R; x <= cx + R; x++) {
+        if (!world.inside(x, y)) continue;
+        const t = thingAt(world, x, y);
+        if (!t || t.kind !== kind) continue;
+        if (name) {
+          const c = cardOf(world, t, { kindOf, maxHp, itemName });
+          if (c.title.toLowerCase() !== name && c.tag.toLowerCase() !== name) continue;
+        }
+        const at = castOnScreen(engine, x, y, [card]);
+        if (!at || at.y < 140 || at.y > rect.height - 160 || at.x < 40 || at.x > rect.width - 80) continue;
+        const d = Math.hypot(at.x - rect.width / 2, at.y - rect.height * 0.55);
+        if (d < best) {
+          best = d;
+          tap = { x: at.x, y: at.y };
+        }
+      }
+  }
+  return {
+    card: shown ? { kind: shown.kind, tag: shown.tag, title: shown.title, subtitle: shown.subtitle, rows: shown.rows, bars: shown.bars.length } : null,
+    key: selection ? thingKey(selection) : null,
+    open: !card.hidden,
+    ring: ringEl.hidden ? null : ringEl.getBoundingClientRect().toJSON(),
+    cardBox: card.hidden ? null : card.getBoundingClientRect().toJSON(),
+    camera: { tx: orbit.tx, ty: orbit.ty, dist: orbit.dist },
+    looks: lookStats.looks,
+    perf: engine.stats.summary(),
+    tap,
   };
 };
 
