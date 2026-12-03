@@ -17,6 +17,7 @@ import { mapChecks } from "./map-test";
 import { troubleChecks } from "./troubles-test";
 import { weatherChecks } from "./weather-test";
 import { becomeChecks } from "./become-test";
+import { selectChecks } from "./select-test";
 import { dailyChecks } from "./daily-test";
 import { monsterChecks } from "./monsters-test";
 import { propChecks } from "./props-test";
@@ -2726,6 +2727,8 @@ mapChecks(check);
 troubleChecks(check);
 weatherChecks(check);
 becomeChecks(check);
+// Look closer: select anything (5.0): scripts/select-test.ts.
+selectChecks(check);
 dailyChecks(check);
 monsterChecks(check);
 // Reading the island and smarter writing (4.12 steps 3 and 4): scripts/reading-test.ts.

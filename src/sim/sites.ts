@@ -51,7 +51,7 @@ export const SITE = {
 
 // What a worker is doing at each stage, and what the card says of the site.
 export const STAGE_WORDS = ["staking out", "laying the footing of", "raising the frame of", "putting up the walls of"] as const;
-const STAGE_NAMES = ["being staked out", "footing going in", "frame going up", "walls going up"] as const;
+export const STAGE_NAMES = ["being staked out", "footing going in", "frame going up", "walls going up"] as const;
 
 export function siteTotal(s: Site): number {
   const k = s.kind === C.HOUSE ? 1 : SITE.jobScale;
