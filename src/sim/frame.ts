@@ -1570,7 +1570,7 @@ function placeFor(sort: PlaceSort): { x: number; y: number; yaw: number } | null
 // the kinds a new island has none of. Nothing of this is sent anywhere.
 (
   window as unknown as {
-    __mmSelect?: (o?: { find?: string; place?: "artifact" | "landmark" | "stone"; reset?: boolean; look?: boolean; close?: boolean }) => unknown;
+    __mmSelect?: (o?: { find?: string; seek?: string; place?: "artifact" | "landmark" | "stone"; reset?: boolean; look?: boolean; close?: boolean }) => unknown;
   }
 ).__mmSelect = (o) => {
   if (!engine) return null;
@@ -1604,6 +1604,25 @@ function placeFor(sort: PlaceSort): { x: number; y: number; yaw: number } | null
       engine.cast({ key: `check-${o.place}`, name: o.place === "artifact" ? "Lantern Post" : "Honey Totem", tier: "minor", code }, x, y);
     }
   }
+  // "kind:name": its title or its tab is that name; "kind:!name": it is not.
+  const named = (t: Thing, name: string) => {
+    const c = cardOf(world, t, { kindOf, maxHp, itemName });
+    const is = c.title.toLowerCase() === name.replace("!", "") || c.tag.toLowerCase() === name.replace("!", "");
+    return name.startsWith("!") ? !is : is;
+  };
+  // The camera goes to the nearest thing of that kind, for a check that finds none on screen.
+  if (o?.seek) {
+    const [kind, name] = o.seek.split(":");
+    let best: { x: number; y: number; d: number } | null = null;
+    for (let y = 2; y < world.h - 2; y += 1)
+      for (let x = 2; x < world.w - 2; x += 1) {
+        const d = Math.hypot(x - orbit.tx, y - orbit.ty);
+        if (best && d >= best.d) continue;
+        const t = thingAt(world, x, y);
+        if (t && t.kind === kind && (!name || named(t, name))) best = { x, y, d };
+      }
+    if (best) orbit.flyTo(best.x, best.y, Math.min(orbit.dist, 60), orbit.phi, 0.6, orbit.theta);
+  }
   let tap: { x: number; y: number } | null = null;
   if (o?.find) {
     const [kind, name] = o.find.split(":");
@@ -1617,10 +1636,7 @@ function placeFor(sort: PlaceSort): { x: number; y: number; yaw: number } | null
         if (!world.inside(x, y)) continue;
         const t = thingAt(world, x, y);
         if (!t || t.kind !== kind) continue;
-        if (name) {
-          const c = cardOf(world, t, { kindOf, maxHp, itemName });
-          if (c.title.toLowerCase() !== name && c.tag.toLowerCase() !== name) continue;
-        }
+        if (name && !named(t, name)) continue;
         const at = castOnScreen(engine, x, y, [card]);
         if (!at || at.y < 140 || at.y > rect.height - 160 || at.x < 40 || at.x > rect.width - 80) continue;
         const d = Math.hypot(at.x - rect.width / 2, at.y - rect.height * 0.55);
