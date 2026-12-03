@@ -672,6 +672,83 @@ export function sharpRows(): SharpRow[] {
   return rows;
 }
 
+// Mesas (3 December, the owner: "probably Mesa smooth"): the straight cliffs of angleRows on a
+// mesa's cells (Cell.square), with CLIFF_OUTLINE.mesa "smooth" (the game) and "keep" (28 November to
+// 3 December: a mesa kept its cells' outline, square teeth down its diagonals).
+export interface MesaRow {
+  mesa: string;
+  sub: number;
+  what: string;
+  angle: number;
+  rms: number;
+  teeth: number;
+  ribs: number;
+  cracks: number;
+}
+// A staircase of steps two cells square along 45 degrees, through the line's point (CX, CY).
+const stairs2: Layout = (x, y) => ({ top: Math.floor((x - 20) / 2) - Math.floor((y - 20) / 2) >= 1 ? HIGH : LOW });
+export function mesaRows(): MesaRow[] {
+  const rows: MesaRow[] = [];
+  for (const mesa of ["smooth", "keep"] as const)
+    for (const sub of [8, 4])
+      withMode(OUTLINE, () => {
+        CLIFF_OUTLINE.mesa = mesa;
+        const shapes: [string, number, Layout][] = ANGLES.map((a) => [`${a.toFixed(1)} deg`, a, along(a)]);
+        shapes.push(["2-cell steps", 45, stairs2]);
+        for (const [what, a, layout] of shapes) {
+          const f = fill((x, y) => ({ ...layout(x, y), square: true }));
+          const b = build(f, sub);
+          const lip = lipOf(b.tops, sub, (LOW + HIGH) / 2);
+          rows.push({ mesa, sub, what, angle: a, rms: rmsOf(lip, a), teeth: teethOf(lip, a, sub), ribs: ribsOf(b.out, a, (LOW + HIGH) / 2), cracks: cracksOf(b.out).cracks });
+        }
+      });
+  return rows;
+}
+// Slanted wall area (faces turned off the axes) within `r` cells of each of a block's corners: a
+// true corner of a mesa keeps none (its two walls meet on the cells' corner, no bevel).
+function slantNear(out: Writer, corners: number[][], r: number): number {
+  const { pos } = out.vertexArrays();
+  let area = 0;
+  for (let q = 0; q < out.quads; q++) {
+    const o = q * 18;
+    const ux = pos[o + 3] - pos[o];
+    const uy = pos[o + 4] - pos[o + 1];
+    const uz = pos[o + 5] - pos[o + 2];
+    const vx = pos[o + 6] - pos[o];
+    const vy = pos[o + 7] - pos[o + 1];
+    const vz = pos[o + 8] - pos[o + 2];
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const h = Math.hypot(nx, nz);
+    if (h < 1e-9 || Math.abs(ny) > 0.05 * h || Math.abs(nx) < 1e-3 * h || Math.abs(nz) < 1e-3 * h) continue;
+    let mx = 0;
+    let mz = 0;
+    for (let v = 0; v < 6; v++) {
+      mx += pos[o + 3 * v] / 6;
+      mz += pos[o + 3 * v + 2] / 6;
+    }
+    if (corners.some(([x, y]) => Math.max(Math.abs(mx - x), Math.abs(mz - y)) <= r)) area += Math.hypot(nx, ny, nz);
+  }
+  return area;
+}
+// A mesa's block (block(true)) at eighths: columns traded within a cell of its six corners, and
+// slanted wall area within half a cell of them, with `mesa` smooth and keep.
+export function mesaCorners(): { mesa: string; traded: number; slant: number; stairs: number }[] {
+  const rows: { mesa: string; traded: number; slant: number; stairs: number }[] = [];
+  for (const mesa of ["smooth", "keep"] as const)
+    withMode(OUTLINE, () => {
+      CLIFF_OUTLINE.mesa = mesa;
+      let n = 0;
+      const f = fill(block(true));
+      traded(f, 8, (_cx, _cy, px, py) => {
+        if (BLOCK_CORNERS.some(([x, y]) => Math.max(Math.abs(px - x), Math.abs(py - y)) <= 1)) n++;
+      });
+      rows.push({ mesa, traded: n, slant: slantNear(build(f, 8).out, BLOCK_CORNERS, 0.5), stairs: traded(fill(stairs(true)), 8) });
+    });
+  return rows;
+}
+
 // Walkers at the foot of cliffs (World.walkGuard): beasts set beside every cliff of the small desert
 // plateau, twenty seconds of the simulation with the outline on, with the guard Terrain gives the
 // world and without it. Counted: steps onto a point drawn as a neighbour's land more than a step
@@ -876,6 +953,148 @@ export function lipFaults(mode: "main" | "outline"): { overlaps: number; corners
   });
 }
 
+// A run of cliff on an island, as scripts/cliff-frames.mjs's scan finds it (lattice corners, the
+// levels either side), and its lip in the fine land's tops (every chunk it crosses built in
+// eighths): RMS distance from its chord (best offset) and teeth, as cliff-frames.mjs measures them
+// in the browser. Lava cells count by their columns' tops, so rock drawn over lava counts as high.
+export interface IslandRun {
+  name: string;
+  q: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  lo: number;
+  hi: number;
+}
+const islandCache = new Map<string, Terrain>();
+function islandTerrain(q: string): Terrain {
+  let t = islandCache.get(q);
+  if (t) return t;
+  const p = new URLSearchParams(q);
+  const num = (k: string) => (p.has(k) ? Number(p.get(k)) : undefined);
+  const cells = WORLD_SIZES[(p.get("size") ?? "medium") as keyof typeof WORLD_SIZES];
+  const world = generateWorld(cells, cells, Number(p.get("seed")), readLand({ biome: p.get("biome"), shape: p.get("shape"), relief: num("relief"), forest: num("forest") }));
+  t = new Terrain(
+    world,
+    new MeshBasicMaterial(),
+    new MeshBasicMaterial(),
+    () => {},
+    () => {},
+  );
+  t.wetClock = () => 0;
+  t.scan();
+  islandCache.set(q, t);
+  return t;
+}
+// The fine tops of the chunks over cells [x0, x1) by [y0, y1), in eighths: top(px, py) in voxels.
+function islandTops(q: string, x0: number, y0: number, x1: number, y1: number): (px: number, py: number) => number {
+  const terrain = islandTerrain(q);
+  const { world } = terrain;
+  const sub = 8;
+  const cols = Math.ceil(world.w / CHUNK);
+  const f = makeFineCells();
+  const out = new Writer();
+  const water = new Writer();
+  const got = new Map<number, FineTops>();
+  for (let cy = Math.floor(y0 / CHUNK); cy <= Math.floor((y1 - 1) / CHUNK); cy++)
+    for (let cx = Math.floor(x0 / CHUNK); cx <= Math.floor((x1 - 1) / CHUNK); cx++) {
+      const c = cy * cols + cx;
+      terrain.readFine(c, f);
+      const stride = (f.x1 - f.x0) * sub;
+      const tops: FineTops = { h: new Int16Array(stride * (f.y1 - f.y0) * sub), x0: f.x0, y0: f.y0, stride };
+      out.reset();
+      water.reset();
+      for (let ty = f.y0; ty < f.y1; ty += TILE)
+        for (let tx = f.x0; tx < f.x1; tx += TILE) buildFineTile(f, out, 0, 0, sub, tx, ty, Math.min(f.x1, tx + TILE), Math.min(f.y1, ty + TILE), tops, water, false);
+      got.set(c, tops);
+    }
+  return (px, py) => {
+    const c = Math.floor(py / CHUNK) * cols + Math.floor(px / CHUNK);
+    const t = got.get(c);
+    if (!t) return NaN;
+    return t.h[Math.floor((py - t.y0) * sub) * t.stride + Math.floor((px - t.x0) * sub)] / sub;
+  };
+}
+export function islandLip(run: IslandRun, mode: Mode = OUTLINE): { rms: number; teeth: number; points: number } {
+  return withMode(mode, () => {
+    const sub = 8;
+    const Q = 1 / sub;
+    const len = Math.hypot(run.x1 - run.x0, run.y1 - run.y0);
+    const ux = (run.x1 - run.x0) / len;
+    const uy = (run.y1 - run.y0) / len;
+    const level = (run.lo + run.hi) / 2;
+    const x0 = Math.floor(Math.min(run.x0, run.x1)) - 2;
+    const y0 = Math.floor(Math.min(run.y0, run.y1)) - 2;
+    const x1 = Math.ceil(Math.max(run.x0, run.x1)) + 2;
+    const y1 = Math.ceil(Math.max(run.y0, run.y1)) + 2;
+    const top = islandTops(run.q, x0, y0, x1, y1);
+    const nx = (x1 - x0) * sub;
+    const ny = (y1 - y0) * sub;
+    const g = new Int8Array(nx * ny);
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++) {
+        const px = x0 + (i + 0.5) * Q;
+        const py = y0 + (j + 0.5) * Q;
+        const s = (px - run.x0) * ux + (py - run.y0) * uy;
+        const d = -(px - run.x0) * uy + (py - run.y0) * ux;
+        if (s < 1 || s > len - 1 || Math.abs(d) > 1.6) {
+          g[j * nx + i] = -1;
+          continue;
+        }
+        const h = top(px, py);
+        g[j * nx + i] = Number.isNaN(h) ? 0 : h >= level ? 1 : 0;
+      }
+    const mids: number[] = [];
+    const runsX: number[] = [];
+    const runsY: number[] = [];
+    for (let j = 1; j < ny; j++) {
+      let n = 0;
+      for (let i = 0; i <= nx; i++) {
+        const a = i < nx ? g[(j - 1) * nx + i] : -1;
+        const b = i < nx ? g[j * nx + i] : -1;
+        if (a >= 0 && b >= 0 && a !== b) {
+          mids.push(x0 + (i + 0.5) * Q, y0 + j * Q);
+          n++;
+        } else if (n) {
+          runsX.push(n * Q);
+          n = 0;
+        }
+      }
+    }
+    for (let i = 1; i < nx; i++) {
+      let n = 0;
+      for (let j = 0; j <= ny; j++) {
+        const a = j < ny ? g[j * nx + i - 1] : -1;
+        const b = j < ny ? g[j * nx + i] : -1;
+        if (a >= 0 && b >= 0 && a !== b) {
+          mids.push(x0 + i * Q, y0 + (j + 0.5) * Q);
+          n++;
+        } else if (n) {
+          runsY.push(n * Q);
+          n = 0;
+        }
+      }
+    }
+    const ds: number[] = [];
+    for (let k = 0; k < mids.length; k += 2) ds.push(-(mids[k] - run.x0) * uy + (mids[k + 1] - run.y0) * ux);
+    const mean = ds.reduce((s, v) => s + v, 0) / Math.max(1, ds.length);
+    const rms = Math.sqrt(ds.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, ds.length));
+    const tan = Math.abs(uy / ux);
+    const idealX = tan < 1e-6 ? Infinity : Q / tan;
+    const idealY = Q * tan;
+    const long = (ideal: number) => (v: number) => v >= 0.3 && v > ideal + 2 * Q + 1e-9;
+    return { rms, teeth: runsX.filter(long(idealX)).length + runsY.filter(long(idealY)).length, points: ds.length };
+  });
+}
+// The runs cliff-frames.mjs's scan found on 28 November (docs/measurements/cliff-walls-28nov).
+const MESA_Q = "size=medium&seed=5&biome=mesa&shape=plateau";
+const VOLCANIC_Q = "size=medium&seed=6&biome=volcanic&shape=ridges&relief=0.9";
+export const ISLAND_RUNS: IslandRun[] = [
+  { name: "mesa-5", q: MESA_Q, x0: 134, y0: 52, x1: 148, y1: 59, lo: 6, hi: 8 },
+  { name: "volcanic-6", q: VOLCANIC_Q, x0: 72, y0: 57, x1: 76, y1: 63, lo: 17, hi: 19 },
+];
+
 export function cliffOutlineChecks(check: Check): void {
   const rows = angleRows();
   const on = rows.filter((r) => r.mode === "outline");
@@ -1000,3 +1219,4 @@ if (process.argv[1]?.endsWith("cliff-outline.mjs")) {
 }
 // The straight cliff at angle a, for the scripts that look at it closer (scripts/cliff-dbg.ts).
 export const fillFor = (a: number): FineCells => fill(along(a));
+export const DBG = { lavaFoot, LAVA_A, fill, build, stairs2, along, ribsOf, lipOf, rmsOf, teethOf, LOW, HIGH, withMode, OUTLINE };

@@ -50,6 +50,11 @@ if (cliffs === "off" || cliffs === "corner" || cliffs === "outline") {
 if (q.has("sharp")) CLIFF_OUTLINE.sharpRun = Number(q.get("sharp"));
 // "walls=0": the outline's columns drawn whole, as the prototype drew them (no flat walls).
 if (q.has("walls")) CLIFF_OUTLINE.walls = q.get("walls") !== "0";
+// 3 December: "mesa=keep" keeps a mesa's cells' outline (square teeth down its diagonals) and
+// "lava=keep" leaves the lava's corners unfilled where their nearest corner has no cliff, as the
+// game drew them from 28 November to 3 December (CLIFF_OUTLINE.mesa, .lavaFill).
+if (q.get("mesa") === "keep") CLIFF_OUTLINE.mesa = "keep";
+if (q.get("lava") === "keep") CLIFF_OUTLINE.lavaFill = false;
 // 5.2.5: "peaks=1" makes the island as new islands are made now, with taller peaks.
 if (land && q.has("peaks")) land.peaks = true;
 // 4.4.5 part C: "pool=1" hands new islands the live wonders of lab/wonders

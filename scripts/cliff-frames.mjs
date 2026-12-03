@@ -42,6 +42,8 @@ const MODES = [
   ["off", "cliffs=off"],
   ["main", "cliffs=corner"],
   ["prototype", "cliffs=outline&walls=0&sharp=0"],
+  // 3 December: the game from 28 November (mesas kept their cells' outline, lava's corners half filled).
+  ["before", "cliffs=outline&mesa=keep&lava=keep"],
   ["walls", "cliffs=outline"],
 ];
 const ONLY_MODES = process.env.MODES ? process.env.MODES.split(",") : null;

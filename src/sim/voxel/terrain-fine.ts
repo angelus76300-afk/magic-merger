@@ -582,7 +582,16 @@ export function intoCell(p: number, c: number): number {
 // the reverse, and a water bed (drawn by the fine water) trades nothing, so no rock stands up in
 // it; no cell's middle ever changes. Walls stay vertical. `sharpRun` (0 off): a corner where two
 // straight walls of at least that many cells meet stays sharp, for a mesa.
-export const CLIFF_OUTLINE = { on: true, wave: 0.08, period: 2.5, sharpRun: 2, walls: true };
+export const CLIFF_OUTLINE: { on: boolean; wave: number; period: number; sharpRun: number; walls: boolean; mesa: "smooth" | "keep"; lavaFill: boolean } = {
+  on: true,
+  wave: 0.08,
+  period: 2.5,
+  sharpRun: 2,
+  walls: true,
+  mesa: "smooth",
+  lavaFill: true,
+};
+const MESA_RUN = 2;
 export const OUTLINE_OPEN = 0;
 export const OUTLINE_TREE = 1;
 export const OUTLINE_WET = 2;
@@ -695,9 +704,71 @@ function sharpTurn(r: OutlineRead, X: number, Y: number, L: number, ta: number, 
   }
   return true;
 }
+// Which way the outline turns from travelling a to b: 1 one way, -1 the other, 0 straight on.
+function turnOf(a: number, b: number): number {
+  return Math.sign(OX[a] * OY[b] - OY[a] * OX[b]);
+}
+// The outline's arms either side of corner (X, Y) (travelling ta in, tb out), into ARM: for k 0, 1
+// (back from the corner, the nearer first) and 2, 3 (on from it): the arm's length in edges up to
+// ARM_MAX (0 where the outline ends) and the turn at its far end (0 none).
+const ARM_MAX = 8;
+const ARM_LEN = [0, 0, 0, 0];
+const ARM_TURN = [0, 0, 0, 0];
+function arms(r: OutlineRead, X: number, Y: number, L: number, ta: number, tb: number): void {
+  for (let side = 0; side < 2; side++) {
+    let cx = X;
+    let cy = Y;
+    let t = side === 0 ? ta : tb;
+    for (let k = 0; k < 2; k++) {
+      let n = 0;
+      let turn = 0;
+      for (;;) {
+        cx += side === 0 ? -OX[t] : OX[t];
+        cy += side === 0 ? -OY[t] : OY[t];
+        n++;
+        const b = outlineBits(r, cx, cy, L);
+        const d = side === 0 ? wayIn(b, t) : wayOut(b, (t + 2) % 4);
+        if (d < 0) break;
+        const u = side === 0 ? (d + 2) % 4 : d;
+        if (u !== t) {
+          turn = side === 0 ? turnOf(u, t) : turnOf(t, u);
+          t = u;
+          break;
+        }
+        if (n >= ARM_MAX) break;
+      }
+      ARM_LEN[2 * side + k] = n;
+      ARM_TURN[2 * side + k] = turn;
+      if (turn === 0) {
+        if (k === 0) {
+          ARM_LEN[2 * side + 1] = 0;
+          ARM_TURN[2 * side + 1] = 0;
+        }
+        break;
+      }
+    }
+  }
+}
+// The shorter arm of a mesa's corner a stair step may have, cells (a staircase of longer steps
+// keeps its corners: blocks, not a slope).
+const MESA_STEP = 3;
+// Whether the turn at corner (X, Y) is one step of a staircase: the turns at both its arms' far
+// ends go the other way (a staircase turns one way, then the other), and so does the next one on at
+// least one side, and its shorter arm is at most MESA_STEP. A block's corner has a turn its own way
+// beside it; a notch two cells square out of a straight wall turns back but no further.
+function stairStep(r: OutlineRead, X: number, Y: number, L: number, ta: number, tb: number): boolean {
+  const own = turnOf(ta, tb);
+  if (own === 0) return false;
+  arms(r, X, Y, L, ta, tb);
+  if (Math.min(ARM_LEN[0], ARM_LEN[2]) > MESA_STEP) return false;
+  if (ARM_TURN[0] !== -own || ARM_TURN[2] !== -own) return false;
+  return ARM_TURN[1] === own || ARM_TURN[3] === own;
+}
 // A staircase: four edges in a row of one way, or of two ways at right angles with one of them never
-// twice in a row (a straight line's digital steps; a corner has both twice).
-function stairLike(a: number, b: number, c: number, d: number): boolean {
+// twice in a row (a straight line's digital steps; a corner has both twice). `steps`: both may be
+// twice in a row, on a mesa's staircase of steps two or three cells long (stairStep), whose edges'
+// middles four in a row also lie on its line.
+function stairLike(a: number, b: number, c: number, d: number, steps = false): boolean {
   let p = -1;
   let q = -1;
   for (const t of [a, b, c, d]) {
@@ -709,27 +780,36 @@ function stairLike(a: number, b: number, c: number, d: number): boolean {
   if (q < 0) return true;
   if ((p + 2) % 4 === q) return false;
   const twice = (t: number) => (a === t && b === t) || (b === t && c === t) || (c === t && d === t);
-  return !(twice(p) && twice(q));
+  return steps || !(twice(p) && twice(q));
 }
 // The eased line of the pass tracePass found: two points for each of U1, the corner and W1.
+// EASE_MESA_CORNER: whether the pass touches a mesa and turns sharp at the corner itself.
+let EASE_MESA_CORNER = false;
 function easePass(r: OutlineRead, L: number): OutlinePass {
-  const run = CLIFF_OUTLINE.sharpRun;
-  const sharp = [false, false, false, false, false];
-  if (run > 0) for (let j = 0; j < 5; j++) sharp[j] = sharpTurn(r, TC[2 * j], TC[2 * j + 1], L, TT[j], TT[j + 1], run);
-  // A pass that touches a mesa keeps its cells' outline: square tops, crisp steps.
+  // A pass that touches a mesa: with `mesa` "keep", its cells' outline (square tops, crisp steps,
+  // the game from 28 November to 3 December); else smoothed like any cliff but for its true corners
+  // (MESA_RUN: walls of two cells or more), even with sharpRun 0.
   let mesa = false;
   for (let j = 1; j <= 3 && !mesa; j++) {
     const X = TC[2 * j];
     const Y = TC[2 * j + 1];
     mesa = r.square(X - 1, Y - 1) || r.square(X, Y - 1) || r.square(X - 1, Y) || r.square(X, Y);
   }
+  const run = mesa ? Math.max(CLIFF_OUTLINE.sharpRun, MESA_RUN) : CLIFF_OUTLINE.sharpRun;
+  const sharp = [false, false, false, false, false];
+  if (run > 0) for (let j = 0; j < 5; j++) sharp[j] = sharpTurn(r, TC[2 * j], TC[2 * j + 1], L, TT[j], TT[j + 1], run);
+  const keep = mesa && CLIFF_OUTLINE.mesa === "keep";
+  // A mesa's diagonal (3 December, the owner: "probably Mesa smooth"): a turn between walls of two
+  // cells or more that is one step of a staircase is smoothed; a true corner stays.
+  if (mesa && !keep) for (let j = 0; j < 5; j++) if (sharp[j] && stairStep(r, TC[2 * j], TC[2 * j + 1], L, TT[j], TT[j + 1])) sharp[j] = false;
+  EASE_MESA_CORNER = mesa && sharp[2];
   const pts: number[] = [];
   for (let j = 1; j <= 3; j++) {
-    if (sharp[j] || mesa) {
+    if (sharp[j] || keep) {
       pts.push(TC[2 * j], TC[2 * j + 1]);
       continue;
     }
-    if (!sharp[j - 1] && !sharp[j + 1] && stairLike(TT[j - 1], TT[j], TT[j + 1], TT[j + 2])) {
+    if (!sharp[j - 1] && !sharp[j + 1] && stairLike(TT[j - 1], TT[j], TT[j + 1], TT[j + 2], mesa && !keep)) {
       pts.push((TM[2 * j - 2] + TM[2 * j] + TM[2 * j + 2] + TM[2 * j + 4]) / 4, (TM[2 * j - 1] + TM[2 * j + 1] + TM[2 * j + 3] + TM[2 * j + 5]) / 4);
       continue;
     }
@@ -804,9 +884,13 @@ interface CornerOutline {
   shifts: number[][];
   // Whether levels i - 1 and i are a cliff apart (they do not join); passes[i] its passes.
   cliff: boolean[];
+  // Whether a pass of a mesa's cliff turns sharp at this corner (a true corner: easePass).
+  mesaCorner: boolean;
+  // Whether a cliff here falls into lava (its low side all lava).
+  lava: boolean;
 }
 const LAVA_SHIFT_MAX = 0.5;
-function cornerOutline(r: OutlineRead, X: number, Y: number): CornerOutline | null {
+export function cornerOutline(r: OutlineRead, X: number, Y: number): CornerOutline | null {
   const tops = [r.top(X - 1, Y - 1), r.top(X, Y - 1), r.top(X - 1, Y), r.top(X, Y)];
   const lo = Math.min(tops[0], tops[1], tops[2], tops[3]);
   const hi = Math.max(tops[0], tops[1], tops[2], tops[3]);
@@ -833,6 +917,8 @@ function cornerOutline(r: OutlineRead, X: number, Y: number): CornerOutline | nu
   if (!cliff.some((c) => c)) return null;
   const passes: OutlinePass[][] = [[]];
   const shifts: number[][] = [[]];
+  let mesaCorner = false;
+  let anyLava = false;
   for (let i = 1; i < levels.length; i++) {
     if (joined[i]) {
       passes.push([]);
@@ -848,6 +934,7 @@ function cornerOutline(r: OutlineRead, X: number, Y: number): CornerOutline | nu
     // The low side all lava (a water bed is fixed, so wet here is lava).
     let lava = true;
     for (let q = 0; q < 4; q++) if (tops[q] < L && r.kind(X - 1 + (q & 1), Y - 1 + (q >> 1)) !== OUTLINE_WET) lava = false;
+    if (lava) anyLava = true;
     const list: OutlinePass[] = [];
     const shift: number[] = [];
     for (let d = 0; d < 4; d++) {
@@ -855,6 +942,7 @@ function cornerOutline(r: OutlineRead, X: number, Y: number): CornerOutline | nu
       const out = wayOut(b, d);
       if (out < 0 || !tracePass(r, X, Y, L, d, out)) continue;
       const p = easePass(r, L);
+      if (EASE_MESA_CORNER) mesaCorner = true;
       let sh = 0;
       if (lava) for (let j = 0; j < 5; j++) sh = Math.max(sh, -passSide(p, TC[2 * j], TC[2 * j + 1]));
       list.push(p);
@@ -863,7 +951,7 @@ function cornerOutline(r: OutlineRead, X: number, Y: number): CornerOutline | nu
     passes.push(list);
     shifts.push(shift);
   }
-  return { tops, levels, passes, shifts, cliff };
+  return { tops, levels, passes, shifts, cliff, mesaCorner, lava: anyLava };
 }
 // The level drawn at (px, py) by the outlines round its nearest lattice corner (X, Y), and in
 // OUTLINE_CELL which of the corner's four cells (0 north-west .. 3 south-east) is drawn there: the
@@ -938,7 +1026,56 @@ export function cliffOutline(r: OutlineRead, px: number, py: number): number {
   const X = Math.floor(px + 0.5);
   const Y = Math.floor(py + 0.5);
   const o = cornerOutline(r, X, Y);
-  return o ? outlineLevel(o, X, Y, px, py) : r.top(Math.floor(px), Math.floor(py));
+  if (o) return outlineLevel(o, X, Y, px, py);
+  const own = r.top(Math.floor(px), Math.floor(py));
+  if (!lavaAlt(r, (x, y) => cornerOutline(r, x, y), px, py, X, Y)) return own;
+  for (let i = 0; i < LAVA_ALT_N; i++) {
+    const v = outlineLevel(LAVA_ALT_O[i], LAVA_ALT_X[i], LAVA_ALT_Y[i], px, py);
+    if (v !== own) return v;
+  }
+  return own;
+}
+// Lava's corners (3 December, the owner: "even the volcano should be smoothed a bit"): a point of a
+// lava cell whose nearest lattice corner has no cliff (its four cells lava, or within a voxel) is
+// read by the cell's other corners whose cliff falls into lava, nearest first, so the rock fills the
+// lava's corner up to the line through the steps' outer corners there too (it stopped half a cell
+// short, a notch at every step). The guards are tradeOf's: no dry cell takes lava, no middle moves.
+// Off (`lavaFill` false): as from 28 November to 3 December. Into LAVA_ALT_O/X/Y, how many.
+const LAVA_ALT_O: CornerOutline[] = [];
+const LAVA_ALT_X = [0, 0, 0];
+const LAVA_ALT_Y = [0, 0, 0];
+let LAVA_ALT_N = 0;
+function lavaAlt(r: OutlineRead, get: (X: number, Y: number) => CornerOutline | null, px: number, py: number, X: number, Y: number): boolean {
+  LAVA_ALT_N = 0;
+  if (!CLIFF_OUTLINE.lavaFill) return false;
+  const cx = Math.floor(px);
+  const cy = Math.floor(py);
+  if (r.kind(cx, cy) !== OUTLINE_WET) return false;
+  const ox = 2 * cx + 1 - X;
+  const oy = 2 * cy + 1 - Y;
+  for (let i = 0; i < 3; i++) {
+    const ax = i === 1 ? X : ox;
+    const ay = i === 0 ? Y : oy;
+    const a = get(ax, ay);
+    if (!a || !a.lava) continue;
+    LAVA_ALT_O[LAVA_ALT_N] = a;
+    LAVA_ALT_X[LAVA_ALT_N] = ax;
+    LAVA_ALT_Y[LAVA_ALT_N] = ay;
+    LAVA_ALT_N++;
+  }
+  return LAVA_ALT_N > 0;
+}
+// tradeOf at the point's nearest corner, or by lavaAlt's corners.
+function tradeAt(r: OutlineRead, get: (X: number, Y: number) => CornerOutline | null, px: number, py: number): number {
+  const X = Math.floor(px + 0.5);
+  const Y = Math.floor(py + 0.5);
+  const o = get(X, Y);
+  if (o || !lavaAlt(r, get, px, py, X, Y)) return tradeOf(r, o, X, Y, px, py);
+  for (let i = 0; i < LAVA_ALT_N; i++) {
+    const k = tradeOf(r, LAVA_ALT_O[i], LAVA_ALT_X[i], LAVA_ALT_Y[i], px, py);
+    if (k >= 0) return k;
+  }
+  return -1;
 }
 // The cell the point (px, py) is drawn as, after the guards: -1 its own, else (dy + 1) * 3 + dx + 1
 // for its neighbour (dx, dy) away.
@@ -964,9 +1101,7 @@ function tradeOf(r: OutlineRead, o: CornerOutline | null, X: number, Y: number, 
   return (ty - cy + 1) * 3 + (tx - cx + 1);
 }
 export function outlineTrade(r: OutlineRead, px: number, py: number): number {
-  const X = Math.floor(px + 0.5);
-  const Y = Math.floor(py + 0.5);
-  return tradeOf(r, cornerOutline(r, X, Y), X, Y, px, py);
+  return tradeAt(r, (X, Y) => cornerOutline(r, X, Y), px, py);
 }
 // The same on a chunk's cells, each corner's outlines kept until the cells are read again
 // (sizeFineCells).
@@ -1000,22 +1135,27 @@ function outlineMark(f: FineCells): void {
   OUTLINE_GEN.set(f, (OUTLINE_GEN.get(f) ?? 0) + 1);
 }
 export function outlineTradeCells(f: FineCells, px: number, py: number): number {
-  const X = Math.floor(px + 0.5);
-  const Y = Math.floor(py + 0.5);
+  return tradeAt(outlineOfCells(f), (X, Y) => cornerOfMemo(f, X, Y), px, py);
+}
+// Lattice corner (X, Y)'s outlines on a chunk's cells, kept until the cells are read again.
+function cornerOfMemo(f: FineCells, X: number, Y: number): CornerOutline | null {
   const gen = OUTLINE_GEN.get(f) ?? 0;
   let memo = OUTLINE_MEMO.get(f);
   if (!memo || memo.gen !== gen) {
     memo = { gen, at: new Map() };
     OUTLINE_MEMO.set(f, memo);
   }
-  const r = outlineOfCells(f);
   const key = (X + 4096) * 8192 + (Y + 4096);
   let o = memo.at.get(key);
   if (o === undefined) {
-    o = cornerOutline(r, X, Y);
+    o = cornerOutline(outlineOfCells(f), X, Y);
     memo.at.set(key, o);
   }
-  return tradeOf(r, o, X, Y, px, py);
+  return o;
+}
+// Whether lattice corner (X, Y) is a mesa's true corner (cornerOutline's mesaCorner), on a chunk's cells.
+function mesaCornerCells(f: FineCells, X: number, Y: number): boolean {
+  return cornerOfMemo(f, X, Y)?.mesaCorner === true;
 }
 // The cell column (sx, sy) of 1 / sub is drawn as with the outlines on, -1 past the chunk's border.
 function drawnCell(f: FineCells, sx: number, sy: number, sub: number): number {
@@ -3062,6 +3202,15 @@ function smoothCuts(SW: number, SH: number, sx0: number, sy0: number, Q: number)
     }
   }
 }
+// Whether a corner of column (sx, sy) lies on a mesa's true corner (mesaCornerCells).
+function atMesaCorner(f: FineCells, sx: number, sy: number, sub: number): boolean {
+  for (let q = 0; q < 4; q++) {
+    const x = sx + CQX[q];
+    const y = sy + CQY[q];
+    if (x % sub === 0 && y % sub === 0 && mesaCornerCells(f, x / sub, y / sub)) return true;
+  }
+  return false;
+}
 // Whether side d (east, south, west, north) of a crossed column is all on the high side.
 function sideHigh(s: number, d: number): boolean {
   const e = (d + 1) % 4;
@@ -3123,9 +3272,12 @@ function cutWalls(f: FineCells, sub: number, sx0: number, sy0: number, SW: numbe
           if (Math.abs(f.top[m] - t) >= 2) near = true;
           if (f.square[m] === 1) mesa = true;
         }
-      if (!near || mesa) continue;
+      if (!near || (mesa && CLIFF_OUTLINE.mesa === "keep")) continue;
       const X = (sx0 + k) * Q;
       const Y = (sy0 + j) * Q;
+      // A mesa's true corner stays square: no column with a corner on it is cut, else the corner
+      // took a bevel a column wide (28 November).
+      if (mesa && atMesaCorner(f, sx0 + k, sy0 + j, sub)) continue;
       let lo = Infinity;
       let hi = -Infinity;
       for (let q = 0; q < 4; q++) {
